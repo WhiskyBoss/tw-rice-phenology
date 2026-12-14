@@ -1,0 +1,154 @@
+<!DOCTYPE html>
+<html lang="zh-Hant"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>水稻生育期模型 Rice Phenology Model（示意）</title>
+<style>
+*{box-sizing:border-box}body{margin:0;font-family:system-ui,-apple-system,"Noto Sans TC",sans-serif;background:#f3f6ea;color:#22301a}
+header{background:linear-gradient(135deg,#3d6b1f,#7aa63a);color:#fff;padding:22px 16px}
+header h1{margin:0;font-size:1.55rem}header p{margin:6px 0 0;opacity:.92;font-size:.92rem}
+.badge{display:inline-block;background:#fff3cd;color:#664d03;border-radius:999px;padding:2px 10px;font-size:.8rem;font-weight:700;margin-top:8px}
+main{max-width:1080px;margin:auto;padding:14px;display:grid;gap:14px}
+.card{background:#fff;border:1px solid #dbe5c8;border-radius:14px;padding:16px;box-shadow:0 2px 10px rgba(60,90,30,.07)}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:12px}
+label{font-size:.88rem;font-weight:600;display:block}select,input[type=range]{width:100%;margin-top:6px}
+.val{font-weight:400;color:#5a6b4a;font-size:.85rem}
+button{background:#4c7c26;color:#fff;border:0;border-radius:10px;padding:10px 16px;font-weight:700;cursor:pointer}
+button:hover{background:#3d651e}
+.kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px}
+.kpi{background:#f0f6e2;border-radius:12px;padding:12px}.kpi b{font-size:1.25rem;display:block}.kpi span{font-size:.82rem;color:#5a6b4a}
+table{width:100%;border-collapse:collapse;font-size:.9rem}th,td{padding:7px 8px;border-bottom:1px solid #e6edd8;text-align:right}th:first-child,td:first-child{text-align:left}
+canvas{width:100%;height:auto;display:block;background:#fbfdf6;border:1px solid #e2ead2;border-radius:10px}
+.timeline{display:flex;flex-wrap:wrap;gap:6px;margin-top:10px}.stage{flex:1 1 120px;background:#eef5dd;border-top:5px solid #7aa63a;border-radius:8px;padding:9px;font-size:.85rem}
+.stage b{display:block}.note{font-size:.86rem;color:#5a6b4a;line-height:1.6}
+footer{max-width:1080px;margin:auto;padding:8px 16px 28px;font-size:.83rem;color:#66755a;line-height:1.6}
+</style></head><body>
+<header><h1>🌾 水稻生育期模型</h1><p>Rice Phenology Model — 生長積溫（GDD）＋光週期驅動的一、二期作生育期預測</p>
+<span class="badge">示意模型，非官方農情預報</span></header>
+<main>
+<section class="card"><h2>情境設定</h2><div class="grid">
+<label>產區（緯度影響日長）<select id="region">
+<option value="chiayi">嘉南平原（23.0°N）</option><option value="changhua">彰化（24.0°N）</option>
+<option value="taoyuan">桃園（25.0°N）</option><option value="hualien">花東縱谷（23.8°N）</option></select></label>
+<label>期作<select id="season"><option value="1">一期作（春季插秧）</option><option value="2">二期作（夏季插秧）</option></select></label>
+<label>品種型（示意參數）<select id="cultivar">
+<option value="early">早熟型</option><option value="medium" selected>中熟型（如台稉型示意）</option><option value="late">晚熟型</option></select></label>
+<label>氣候情境<select id="warming"><option value="0">基準（+0°C）</option><option value="1">+1°C</option>
+<option value="2">+2°C</option><option value="3">+3°C</option></select></label>
+<label>插秧日（年積日 DOY）<span class="val" id="doyVal"></span><input type="range" id="doy" min="20" max="240" value="45"></label>
+<label>光週期敏感度 <span class="val" id="sensVal"></span><input type="range" id="sens" min="0" max="100" value="45"></label>
+<label>基礎溫度 Tb（°C，校準用）<span class="val" id="tbVal"></span><input type="range" id="tb" min="6" max="14" step="0.5" value="10"></label>
+</div><p class="note">溫度函數：Tb 以下不發育、Tb→最適溫 30°C 線性累積、30→42°C 遞減至零。水稻為短日植物：日長超過臨界 13 小時時，營養生長期發育速率依敏感度放慢（抽穗延遲）。每日溫度為產區季節曲線＋情境增溫的確定性示意序列，非氣象站資料。</p></section>
+
+<section class="card"><h2>生育期預測</h2><div class="kpis" id="kpis"></div><div class="timeline" id="timeline"></div>
+<canvas id="chart" width="960" height="340" aria-label="積溫累積曲線"></canvas>
+<p class="note">曲線：有效積溫累積（°C·day）；虛線為幼穗分化／抽穗／成熟門檻。光週期只作用於抽穗前的營養生長階段。</p></section>
+
+<section class="card"><h2>氣候情境比較（抽穗日位移）</h2><div id="scenTable"></div>
+<p class="note">同一插秧日與品種下，增溫通常使積溫累積加快、抽穗提前；但一期作提前進入長日環境時，光週期延遲會抵銷部分增溫效應——這正是兩因子模型要呈現的交互作用。</p></section>
+
+<section class="card"><h2>溫度函數校準（示意觀測）</h2>
+<p class="note">以內建的「示意觀測」抽穗日（合成資料，非田間紀錄）網格搜尋 Tb（6–14°C）與抽穗積溫門檻倍率（0.85–1.15），最小化 RMSE，示範參數校準流程。</p>
+<button id="calBtn">執行校準</button> <span id="calOut" class="note"></span><div id="calTable"></div></section>
+</main>
+<footer>免責聲明：本頁為教學示意模型，所有參數、每日溫度與「觀測」資料皆為合成示意值，非官方農情預報，亦不構成栽培建議。實際生育期受品種、秧齡、水分、肥培與實際天氣影響，請以農業部及各區農業改良場公告為準。</footer>
+
+<script>
+"use strict";
+var REGIONS={chiayi:{name:"嘉南平原",lat:23.0,mean:24.2,amp:6.2},changhua:{name:"彰化",lat:24.0,mean:23.4,amp:6.8},
+taoyuan:{name:"桃園",lat:25.0,mean:22.4,amp:7.6},hualien:{name:"花東縱谷",lat:23.8,mean:23.8,amp:5.6}};
+var CULTIVARS={early:{name:"早熟型",ttPI:560,ttHead:820,ttMat:1280,sens:0.30},
+medium:{name:"中熟型",ttPI:650,ttHead:950,ttMat:1450,sens:0.45},late:{name:"晚熟型",ttPI:740,ttHead:1080,ttMat:1620,sens:0.60}};
+var TOPT=30,TCEIL=42,CRIT_DL=13.0;
+function clamp(x,a,b){return Math.min(b,Math.max(a,x));}
+// Effective thermal time for one day (degC*day), trapezoidal temperature response.
+function gddDay(tmean,tb,topt,tceil){tb=(tb==null?10:tb);topt=(topt==null?TOPT:topt);tceil=(tceil==null?TCEIL:tceil);
+ if(tmean<=tb||tmean>=tceil)return 0;
+ if(tmean<=topt)return tmean-tb;
+ return (topt-tb)*(tceil-tmean)/(tceil-topt);}
+function declination(doy){return -23.44*Math.cos(2*Math.PI*(doy+10)/365);} // degrees
+function dayLength(latDeg,doy){var phi=latDeg*Math.PI/180,dec=declination(doy)*Math.PI/180;
+ var cosH=clamp(-Math.tan(phi)*Math.tan(dec),-1,1);return 2*Math.acos(cosH)*180/Math.PI/15;} // hours
+function photoperiodFactor(dl,sens){return clamp(1-sens*Math.max(0,dl-CRIT_DL),0.45,1);}
+// Deterministic illustrative daily mean temperature: seasonal sine peaking ~DOY 205 + small fixed wiggle.
+function dailyTemp(regionKey,doy,delta){var r=REGIONS[regionKey];
+ return r.mean+(delta||0)+r.amp*Math.cos(2*Math.PI*(doy-205)/365)+0.7*Math.sin(doy*2.399963);}
+function doyToDate(doy){var m=[31,28,31,30,31,30,31,31,30,31,30,31],d=((doy-1)%365+365)%365+1;
+ for(var i=0;i<12;i++){if(d<=m[i])return (i+1)+"/"+d;d-=m[i];}return "12/31";}
+// Core simulation. opts:{region,transplantDOY,cultivar,warming,sens,tb,ttScale}
+function simulate(o){var c=CULTIVARS[o.cultivar],sens=(o.sens==null?c.sens:o.sens),tb=(o.tb==null?10:o.tb),scale=o.ttScale||1;
+ var ttPI=c.ttPI*scale,ttHead=c.ttHead*scale,ttMat=c.ttMat*scale,acc=0,series=[];
+ var pi=null,head=null,mat=null,tiller=null;
+ for(var day=0;day<260;day++){var doy=o.transplantDOY+day;
+  var t=dailyTemp(o.region,((doy-1)%365)+1,o.warming||0);
+  var dl=dayLength(REGIONS[o.region].lat,((doy-1)%365)+1);
+  var rate=gddDay(t,tb);
+  if(acc<ttHead)rate*=photoperiodFactor(dl,sens); // photoperiod acts pre-heading only
+  acc+=rate;series.push({doy:doy,acc:acc,temp:t,dl:dl});
+  if(tiller===null&&acc>=ttPI*0.45)tiller=doy;
+  if(pi===null&&acc>=ttPI)pi=doy;
+  if(head===null&&acc>=ttHead)head=doy;
+  if(mat===null&&acc>=ttMat){mat=doy;break;}}
+ return{transplant:o.transplantDOY,tillering:tiller,panicleInit:pi,heading:head,maturity:mat,
+  duration:mat===null?null:mat-o.transplantDOY,series:series,ttPI:ttPI,ttHead:ttHead,ttMat:ttMat,finalAcc:acc};}
+// Synthetic "observed" heading DOYs (illustrative), generated from known truth + fixed offsets.
+var OBS=[{region:"chiayi",transplantDOY:40,heading:118},{region:"chiayi",transplantDOY:55,heading:130},
+{region:"changhua",transplantDOY:50,heading:134},{region:"taoyuan",transplantDOY:65,heading:150},
+{region:"hualien",transplantDOY:45,heading:126},{region:"chiayi",transplantDOY:200,heading:262},
+{region:"changhua",transplantDOY:205,heading:270},{region:"taoyuan",transplantDOY:195,heading:264}];
+function calibrate(obs,cultivar){obs=obs||OBS;cultivar=cultivar||"medium";var best=null;
+ for(var tb=6;tb<=14.001;tb+=0.5)for(var s=0.85;s<=1.1501;s+=0.025){var se=0,ok=true;
+  for(var i=0;i<obs.length;i++){var r=simulate({region:obs[i].region,transplantDOY:obs[i].transplantDOY,
+   cultivar:cultivar,warming:0,tb:tb,ttScale:s});
+   if(r.heading===null){ok=false;break;}se+=Math.pow(r.heading-obs[i].heading,2);}
+  if(!ok)continue;var rmse=Math.sqrt(se/obs.length);
+  if(!best||rmse<best.rmse)best={tb:Math.round(tb*10)/10,ttScale:Math.round(s*1000)/1000,rmse:rmse};}
+ return best;}
+function headingShift(o){var base=simulate(Object.assign({},o,{warming:0})).heading,out=[];
+ [0,1,2,3].forEach(function(d){var r=simulate(Object.assign({},o,{warming:d}));
+  out.push({delta:d,heading:r.heading,maturity:r.maturity,shift:r.heading===null||base===null?null:r.heading-base});});
+ return out;}
+function $(id){return document.getElementById(id);}
+function opts(){return{region:$("region").value,transplantDOY:+$("doy").value,cultivar:$("cultivar").value,
+ warming:+$("warming").value,sens:+$("sens").value/100,tb:+$("tb").value};}
+function draw(r){var cv=$("chart");if(!cv||!cv.getContext)return;var ctx=null;
+ try{ctx=cv.getContext("2d");}catch(e){ctx=null;}if(!ctx)return;
+ var W=cv.width,H=cv.height,pad=44;ctx.clearRect(0,0,W,H);
+ var maxA=r.ttMat*1.08,maxD=r.series.length?r.series[r.series.length-1].doy-r.transplant:1;
+ function X(d){return pad+(d-r.transplant)/Math.max(1,maxD)*(W-pad-14);}
+ function Y(a){return H-32-a/maxA*(H-56);}
+ ctx.strokeStyle="#c9d6ae";ctx.fillStyle="#5a6b4a";ctx.font="12px sans-serif";
+ [0,500,1000,1500].forEach(function(a){if(a>maxA)return;ctx.beginPath();ctx.moveTo(pad,Y(a));ctx.lineTo(W-14,Y(a));ctx.stroke();ctx.fillText(a+"",6,Y(a)+4);});
+ [[r.ttPI,"幼穗分化"],[r.ttHead,"抽穗"],[r.ttMat,"成熟"]].forEach(function(p){
+  ctx.strokeStyle="#b5791f";ctx.setLineDash([5,4]);ctx.beginPath();ctx.moveTo(pad,Y(p[0]));ctx.lineTo(W-14,Y(p[0]));ctx.stroke();ctx.setLineDash([]);ctx.fillStyle="#8a5c12";ctx.fillText(p[1],W-70,Y(p[0])-4);});
+ ctx.strokeStyle="#4c7c26";ctx.lineWidth=2.5;ctx.beginPath();
+ r.series.forEach(function(p,i){var x=X(p.doy),y=Y(p.acc);if(i===0)ctx.moveTo(x,y);else ctx.lineTo(x,y);});ctx.stroke();ctx.lineWidth=1;
+ ctx.fillStyle="#5a6b4a";ctx.fillText("插秧後天數 →",W-110,H-10);ctx.fillText("積溫 °C·day",pad,16);}
+function render(){var o=opts();
+ $("doyVal").textContent="DOY "+o.transplantDOY+"（"+doyToDate(o.transplantDOY)+"）";
+ $("sensVal").textContent=o.sens.toFixed(2);$("tbVal").textContent=o.tb.toFixed(1)+"°C";
+ var r=simulate(o);
+ function fmt(d){return d===null?"—":doyToDate(d)+"（DOY "+d+"）";}
+ $("kpis").innerHTML=[["抽穗日",fmt(r.heading)],["成熟日",fmt(r.maturity)],
+  ["全生育期",r.duration===null?"—":r.duration+" 天"],
+  ["抽穗時日長",r.heading===null?"—":dayLength(REGIONS[o.region].lat,((r.heading-1)%365)+1).toFixed(2)+" 小時"]]
+  .map(function(k){return '<div class="kpi"><span>'+k[0]+'</span><b>'+k[1]+'</b></div>';}).join("");
+ $("timeline").innerHTML=[["插秧",r.transplant],["分蘗盛期",r.tillering],["幼穗分化",r.panicleInit],["抽穗",r.heading],["成熟",r.maturity]]
+  .map(function(s){return '<div class="stage"><b>'+s[0]+'</b>'+fmt(s[1])+'</div>';}).join("");
+ draw(r);
+ var rows=headingShift(o).map(function(s){return "<tr><td>+"+s.delta+"°C</td><td>"+fmt(s.heading)+"</td><td>"+
+  (s.shift===null?"—":(s.shift>0?"+":"")+s.shift+" 天")+"</td><td>"+fmt(s.maturity)+"</td></tr>";}).join("");
+ $("scenTable").innerHTML="<table><tr><th>增溫</th><th>抽穗日</th><th>相對基準</th><th>成熟日</th></tr>"+rows+"</table>";}
+["region","cultivar","warming","doy","sens","tb"].forEach(function(id){$(id).addEventListener("input",render);$(id).addEventListener("change",render);});
+$("season").addEventListener("change",function(){var s=$("season").value;
+ $("doy").value=(s==="1"?45:200);$("sens").value=Math.round(CULTIVARS[$("cultivar").value].sens*100);render();});
+$("cultivar").addEventListener("change",function(){$("sens").value=Math.round(CULTIVARS[$("cultivar").value].sens*100);render();});
+$("calBtn").addEventListener("click",function(){var b=calibrate(OBS,$("cultivar").value);
+ if(!b){$("calOut").textContent="校準失敗";return;}
+ $("calOut").textContent="最佳 Tb = "+b.tb.toFixed(1)+"°C，門檻倍率 = "+b.ttScale.toFixed(3)+"，RMSE = "+b.rmse.toFixed(2)+" 天（示意觀測 n="+OBS.length+"）";
+ $("calTable").innerHTML="<table><tr><th>產區</th><th>插秧 DOY</th><th>示意觀測抽穗</th><th>校準後預測</th><th>誤差(天)</th></tr>"+
+  OBS.map(function(ob){var p=simulate({region:ob.region,transplantDOY:ob.transplantDOY,cultivar:$("cultivar").value,tb:b.tb,ttScale:b.ttScale}).heading;
+   return "<tr><td>"+REGIONS[ob.region].name+"</td><td>"+ob.transplantDOY+"</td><td>"+ob.heading+"</td><td>"+p+"</td><td>"+(p-ob.heading)+"</td></tr>";}).join("")+"</table>";});
+render();
+window.__app={REGIONS:REGIONS,CULTIVARS:CULTIVARS,OBS:OBS,gddDay:gddDay,dayLength:dayLength,declination:declination,
+ photoperiodFactor:photoperiodFactor,dailyTemp:dailyTemp,doyToDate:doyToDate,simulate:simulate,calibrate:calibrate,headingShift:headingShift};
+</script></body></html>
